@@ -17,6 +17,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/AudioStamped.msg"
   "action/TTS.action"
   "srv/MusicPlay.srv"
+  "srv/MicControl.srv"
   DEPENDENCIES std_msgs
 )
 

@@ -23,13 +23,16 @@
 #ifndef AUDIO_COMMON__AUDIO_CAPTURER_NODE
 #define AUDIO_COMMON__AUDIO_CAPTURER_NODE
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <portaudio.h>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
 #include <vector>
 
 #include "audio_common_msgs/msg/audio_stamped.hpp"
+#include "audio_common_msgs/srv/mic_control.hpp"
 
 namespace audio_common {
 
@@ -37,8 +40,9 @@ namespace audio_common {
  * @brief ROS 2 node that captures audio from a microphone via PortAudio and
  *        publishes it as stamped audio messages.
  *
- * The node opens a PortAudio input stream in the constructor and then
- * publishes captured frames continuously inside work().
+ * The node can open a PortAudio input stream on construction (if autostart=true)
+ * or later via the mic_control service. Then it publishes captured frames
+ * continuously inside work().
  *
  * @par ROS 2 Parameters
  * - `format`   (int, default paInt16): PortAudio sample format constant.
@@ -49,6 +53,10 @@ namespace audio_common {
  *              -1 selects the system default input device.
  * - `frame_id` (string, default ""): TF frame ID attached to published
  *              message headers.
+ * - `autostart` (bool, default true): If true, start capture immediately.
+ *
+ * @par Services
+ * - `mic_control` (audio_common_msgs/srv/MicControl): Start/stop audio capture.
  *
  * @par Publications
  * - `audio` (audio_common_msgs/msg/AudioStamped, SensorDataQoS)
@@ -56,9 +64,9 @@ namespace audio_common {
 class AudioCapturerNode : public rclcpp::Node {
 public:
   /**
-   * @brief Construct the node, declare/read parameters, open and start the
-   *        PortAudio input stream, and create the publisher.
-   * @throws std::runtime_error if PortAudio initialisation or stream
+   * @brief Construct the node, declare/read parameters.
+   *        If autostart=true, opens and starts the PortAudio stream.
+   * @throws std::runtime_error if autostart=true and PortAudio stream
    *         open/start fails.
    */
   AudioCapturerNode();
@@ -74,36 +82,61 @@ public:
    *        publishes them until `rclcpp::ok()` returns false.
    *
    * This method should be called from the node's main thread after
-   * construction.
+   * construction. It only reads audio when capturing_ is true.
    */
   void work();
+
+  /**
+   * @brief Service callback to start or stop audio capture.
+   */
+  void mic_control_callback(
+      const std::shared_ptr<audio_common_msgs::srv::MicControl::Request> req,
+      std::shared_ptr<audio_common_msgs::srv::MicControl::Response> res);
 
 private:
   /// @brief Active PortAudio input stream handle.
   PaStream *stream_ = nullptr;
 
   /// @brief PortAudio sample format (e.g. paInt16, paFloat32).
-  /// Corresponds to the ROS 2 parameter "format".
   int format_;
-
   /// @brief Number of input audio channels.
-  /// Corresponds to the ROS 2 parameter "channels".
   int channels_;
-
   /// @brief Sample rate in Hz.
-  /// Corresponds to the ROS 2 parameter "rate".
   int rate_;
-
   /// @brief Number of frames captured per read call.
-  /// Corresponds to the ROS 2 parameter "chunk".
   int chunk_;
-
   /// @brief TF frame ID used in published message headers.
-  /// Corresponds to the ROS 2 parameter "frame_id".
   std::string frame_id_;
 
   /// @brief Publisher for captured audio data.
   rclcpp::Publisher<audio_common_msgs::msg::AudioStamped>::SharedPtr audio_pub_;
+  /// @brief Service server for mic start/stop.
+  rclcpp::Service<audio_common_msgs::srv::MicControl>::SharedPtr mic_srv_;
+
+  /// @brief Whether autostart is enabled.
+  bool autostart_;
+  /// @brief Current capturing state (atomic for thread safety).
+  std::atomic<bool> capturing_;
+  /// @brief Mutex for protecting stream operations.
+  std::mutex stream_mutex_;
+
+  /// @brief Open and start the PortAudio stream (must hold stream_mutex_).
+  void open_stream();
+  /// @brief Stop and close the PortAudio stream (must hold stream_mutex_).
+  void close_stream();
+
+  /**
+   * @brief Read a parameter as a bool, tolerating bool/string/integer types.
+   *
+   * Launch files often deliver parameter overrides as strings, so a plain
+   * ``as_bool()`` can throw. This helper accepts PARAMETER_BOOL,
+   * PARAMETER_STRING and PARAMETER_INTEGER and falls back to a default.
+   *
+   * @param name Parameter name (must already be declared).
+   * @param fallback Value returned when the parameter is unset/invalid.
+   * @return The resolved boolean value.
+   */
+  bool read_bool_param(const std::string &name, bool fallback);
 
   /**
    * @brief Read one chunk of audio samples from the PortAudio stream.

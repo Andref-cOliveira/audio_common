@@ -20,6 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <thread>
+
 #include <rclcpp/rclcpp.hpp>
 
 #include "audio_common/audio_capturer_node.hpp"
@@ -27,7 +29,20 @@
 int main(int argc, char *argv[]) {
   rclcpp::init(argc, argv);
   auto node = std::make_shared<audio_common::AudioCapturerNode>();
-  node->work();
+
+  // Run the blocking capture loop on a background thread so the executor
+  // can serve the mic_control service on the main thread.
+  std::thread work_thread([node]() { node->work(); });
+
+  try {
+    rclcpp::spin(node);
+  } catch (const std::exception &e) {
+    RCLCPP_ERROR(rclcpp::get_logger("main"), "Exception: %s", e.what());
+  }
+
   rclcpp::shutdown();
+  if (work_thread.joinable()) {
+    work_thread.join();
+  }
   return 0;
 }
